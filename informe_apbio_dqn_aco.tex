@@ -1,0 +1,540 @@
+\documentclass[11pt,a4paper]{article}
+
+% Paquetes
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{array}
+\usepackage{xcolor}
+
+\geometry{margin=2.5cm}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+% Título
+
+\title{
+    \textbf{DQN con replay guiado por feromonas ACO en Acrobot-v1}\\
+    \large Sistema híbrido bioinspirado con aprendizaje por refuerzo
+}
+
+\author{
+    Diego \\
+    Aprendizaje Automático Bioinspirado \\
+    Universidade de Vigo
+}
+
+\date{Curso 2025--2026}
+
+\begin{document}
+
+\maketitle
+
+% Resumen
+
+\begin{abstract}
+Este trabajo presenta un sistema híbrido que combina aprendizaje por refuerzo profundo con un mecanismo bioinspirado basado en Optimización por Colonia de Hormigas, o Ant Colony Optimization (ACO). El algoritmo de aprendizaje por refuerzo elegido es Deep Q-Network (DQN), aplicado al entorno Acrobot-v1 de Gymnasium. El componente bioinspirado se integra en la memoria de experiencias del DQN, modificando el replay buffer mediante feromonas asociadas a pares estado-acción discretizados.
+
+En un DQN estándar, las transiciones almacenadas en el replay buffer se muestrean de forma aleatoria. En el sistema propuesto, el batch de entrenamiento combina muestras aleatorias con muestras guiadas por feromonas. Las feromonas se actualizan durante el entrenamiento mediante dos mecanismos: depósito, basado en el error TD absoluto, y evaporación periódica. De esta forma, el módulo ACO participa directamente en el proceso de aprendizaje y no actúa como una línea base separada.
+
+Se comparan tres variantes: DQN estándar, DQN + ACO y DQN + ACO sin evaporación. Además, se realizan barridos de hiperparámetros sobre el learning rate, la tasa de evaporación \(\rho\) y el tamaño de la red. Los experimentos se ejecutan con cinco semillas independientes. Los resultados muestran que, en esta configuración, el DQN baseline obtiene el mejor retorno medio final, aunque el módulo ACO presenta una dinámica interna observable y modifica de forma efectiva la selección de experiencias. Por tanto, el sistema no mejora al DQN estándar en rendimiento final, pero sí constituye una integración funcional entre aprendizaje por refuerzo y un mecanismo bioinspirado de inteligencia colectiva.
+\end{abstract}
+
+% 1. Introducción
+
+\section{Introducción}
+
+El aprendizaje por refuerzo permite entrenar agentes capaces de aprender a partir de la interacción con un entorno. En este tipo de problemas, el agente observa el estado actual, elige una acción, recibe una recompensa y actualiza su comportamiento con el objetivo de maximizar el retorno acumulado. Este enfoque resulta especialmente útil en tareas de control, donde el agente debe aprender secuencias de acciones adecuadas a partir de la experiencia.
+
+En este trabajo se desarrolla un sistema híbrido que combina aprendizaje por refuerzo con un componente bioinspirado. El problema elegido es \textit{Acrobot-v1}, un entorno clásico de control en el que el agente debe aprender una secuencia de acciones adecuada para balancear un sistema articulado hasta alcanzar una condición objetivo.
+
+Como algoritmo principal se utiliza Deep Q-Network, DQN. Este método aprende una función de valor-acción \(Q(s,a)\), que estima la utilidad de tomar una acción concreta en un estado determinado. DQN encaja bien en este entorno porque Acrobot-v1 tiene un espacio de observaciones continuo, pero un espacio de acciones discreto.
+
+La parte bioinspirada del proyecto está basada en Ant Colony Optimization, ACO, un método inspirado en el comportamiento colectivo de las hormigas. En ACO, las feromonas actúan como una forma de memoria compartida: los caminos que resultan más prometedores reciben más feromona y, por tanto, tienen más probabilidad de volver a utilizarse. Además, la evaporación permite que esa información antigua vaya perdiendo importancia con el tiempo.
+
+En este proyecto se adapta esa idea al replay buffer de DQN. En vez de seleccionar todas las experiencias de forma completamente aleatoria, se introduce un mecanismo de feromonas que guía parcialmente qué transiciones se reutilizan durante el entrenamiento. De esta forma, el componente bioinspirado no queda separado del aprendizaje, sino que influye directamente en el proceso de actualización del agente.
+
+La pregunta principal del trabajo es la siguiente:
+
+\begin{quote}
+\textit{¿Puede un mecanismo de feromonas inspirado en Ant Colony Optimization mejorar la eficiencia muestral y la estabilidad de un agente DQN frente a un replay buffer aleatorio estándar en Acrobot-v1?}
+\end{quote}
+
+Para responder a esta pregunta se compara un DQN estándar con un sistema híbrido DQN + ACO. Además, se incluye una ablación en la que se elimina la evaporación de feromonas, con el objetivo de analizar si este mecanismo propio de ACO tiene un efecto relevante en el aprendizaje.
+
+% 2. Antecedentes / Estado del Arte
+
+\section{Antecedentes y estado del arte}
+
+\subsection{Aprendizaje por refuerzo y DQN}
+
+El aprendizaje por refuerzo estudia cómo un agente puede aprender una política de comportamiento mediante interacción con un entorno. En cada paso temporal, el agente recibe un estado \(s_t\), selecciona una acción \(a_t\), obtiene una recompensa \(r_t\) y pasa a un nuevo estado \(s_{t+1}\). El objetivo es maximizar el retorno acumulado esperado.
+
+En los métodos basados en valor, como Q-learning, el agente aprende una función \(Q(s,a)\) que estima el valor esperado de tomar una acción \(a\) en un estado \(s\). En problemas pequeños, esta función puede representarse mediante una tabla. Sin embargo, cuando el espacio de estados es continuo o muy grande, se necesita una aproximación mediante modelos paramétricos, como redes neuronales.
+
+Deep Q-Network, o DQN, combina Q-learning con redes neuronales profundas. La red recibe el estado como entrada y devuelve un valor Q para cada acción posible. Para estabilizar el aprendizaje, DQN utiliza dos mecanismos principales: replay buffer y target network. El replay buffer almacena experiencias pasadas y permite entrenar con muestras no consecutivas, reduciendo la correlación temporal. La target network se utiliza para calcular objetivos más estables durante la actualización.
+
+\subsection{Ant Colony Optimization}
+
+Ant Colony Optimization es una familia de algoritmos bioinspirados basada en el comportamiento colectivo de las hormigas. En la naturaleza, las hormigas pueden encontrar rutas eficientes mediante el depósito de feromonas. Los caminos más utilizados acumulan más feromona, lo que aumenta la probabilidad de que otras hormigas los sigan.
+
+El mecanismo básico de ACO combina dos procesos. Por un lado, el depósito de feromonas refuerza las soluciones prometedoras. Por otro, la evaporación reduce progresivamente la importancia de información antigua, evitando que el sistema se quede bloqueado de forma permanente en decisiones iniciales.
+
+Esta dinámica permite interpretar ACO como una forma de memoria colectiva adaptativa. En este proyecto, esa idea se traslada al replay buffer de DQN: las feromonas no representan caminos físicos, sino la utilidad de reutilizar determinados tipos de experiencias durante el entrenamiento.
+
+\subsection{Sistemas híbridos bioinspirados con RL}
+
+Un sistema híbrido de aprendizaje por refuerzo y aprendizaje bioinspirado no debe consistir simplemente en ejecutar dos algoritmos por separado. Para que el sistema sea realmente híbrido, el componente bioinspirado debe participar de forma activa en el entrenamiento o en la inferencia del agente.
+
+En este trabajo, el punto de inserción elegido es la memoria de experiencias. El módulo ACO organiza parcialmente el muestreo del replay buffer, afectando directamente al batch con el que se actualiza la red DQN. Por tanto, el componente bioinspirado influye en el proceso de aprendizaje del agente.
+
+% 3. Metodología
+
+\section{Metodología}
+
+\subsection{Entorno Acrobot-v1}
+
+El entorno utilizado es Acrobot-v1 de Gymnasium. Se trata de un problema de control en el que el agente debe mover un sistema formado por dos segmentos articulados. El objetivo consiste en conseguir que el extremo del sistema alcance una altura determinada mediante la aplicación de acciones discretas.
+
+El entorno tiene un estado continuo de dimensión 6, tres acciones discretas y una recompensa negativa por paso. Por tanto, el objetivo del agente es resolver el episodio en el menor número de pasos posible.
+
+En este entorno, los retornos son negativos. Esto significa que un retorno más cercano a cero representa un mejor rendimiento. Por ejemplo, un retorno de \(-250\) es mejor que uno de \(-500\), porque indica que el agente ha necesitado menos pasos o ha actuado de forma más eficiente.
+
+Acrobot-v1 es adecuado para esta práctica porque no es un entorno trivial, exige aprender una secuencia de acciones y permite utilizar DQN al tener acciones discretas. Además, como el aprendizaje depende de reutilizar experiencias pasadas, tiene sentido estudiar si un mecanismo bioinspirado puede mejorar la forma en la que se seleccionan esas experiencias.
+
+\subsection{DQN baseline}
+
+La baseline del proyecto es un DQN estándar. Este agente utiliza una red neuronal para aproximar la función \(Q(s,a)\). La red recibe como entrada el estado del entorno y devuelve tres valores Q, uno por cada acción posible.
+
+El DQN baseline incluye los elementos habituales de este tipo de algoritmo: replay buffer aleatorio, target network, política epsilon-greedy, red neuronal Q, pérdida Smooth L1 Loss y optimizador Adam.
+
+El replay buffer almacena transiciones con la forma:
+
+\[
+(s_t, a_t, r_t, s_{t+1}, done)
+\]
+
+Durante el entrenamiento, el agente toma muestras aleatorias de ese buffer para actualizar la red neuronal. Esto ayuda a reducir la correlación entre experiencias consecutivas y mejora la estabilidad del aprendizaje.
+
+La target network se utiliza para calcular objetivos de entrenamiento más estables. Cada cierto número de pasos, los pesos de la red principal se copian a la red objetivo.
+
+La política epsilon-greedy se utiliza para equilibrar exploración y explotación. Al principio, el agente toma muchas acciones aleatorias para explorar el entorno. A medida que avanza el entrenamiento, epsilon disminuye y el agente usa cada vez más las acciones que considera mejores según los valores Q aprendidos.
+
+\subsection{Componente bioinspirado ACO}
+
+El componente bioinspirado elegido es un mecanismo inspirado en Ant Colony Optimization, ACO, perteneciente a la familia de inteligencia colectiva.
+
+En ACO, las hormigas depositan feromonas en los caminos que recorren. Si un camino resulta prometedor, acumula más feromona y aumenta la probabilidad de que otras hormigas lo sigan. Al mismo tiempo, la evaporación reduce progresivamente la feromona, evitando que el sistema se quede bloqueado de forma permanente en decisiones antiguas.
+
+En este trabajo, esa idea se traslada al replay buffer de DQN. Cada transición almacenada se asocia a una clave de feromona basada en el estado discretizado y la acción tomada.
+
+Como el estado de Acrobot-v1 es continuo, primero se convierte en buckets. Después, cada par formado por \((bucket\_estado, accion)\) tiene una cantidad de feromona asociada.
+
+El módulo ACO tiene dos mecanismos principales. El primero es el depósito de feromonas, mediante el cual las experiencias consideradas más informativas reciben más feromona. El segundo es la evaporación, que reduce progresivamente la influencia de feromonas antiguas.
+
+En la implementación realizada, el depósito de feromona se basa en el error TD absoluto. La idea es que una transición con mayor error TD puede ser más útil para el aprendizaje, porque indica que todavía existe una diferencia importante entre lo que la red predice y el objetivo que debería aprender.
+
+\subsection{Acoplamiento entre ACO y DQN}
+
+El punto de unión entre DQN y ACO está en la memoria de experiencias, es decir, en el replay buffer.
+
+En un DQN estándar, el batch de entrenamiento se selecciona de forma aleatoria. En el sistema híbrido propuesto, el batch se construye combinando dos tipos de muestras: una parte aleatoria y una parte guiada por feromonas.
+
+El funcionamiento general del sistema es el siguiente:
+
+\begin{enumerate}
+    \item El agente observa el estado de Acrobot-v1.
+    \item El DQN selecciona una acción mediante política epsilon-greedy.
+    \item El entorno devuelve la recompensa, el siguiente estado y la señal de finalización.
+    \item La transición se guarda en el replay buffer ACO.
+    \item El estado se discretiza y se crea una clave de feromona asociada al par estado-acción.
+    \item Durante el entrenamiento, parte del batch se selecciona aleatoriamente y parte según las feromonas.
+    \item El DQN calcula la pérdida y el error TD.
+    \item El error TD se utiliza para depositar feromona sobre las experiencias utilizadas.
+    \item Cada cierto número de pasos, las feromonas se evaporan.
+\end{enumerate}
+
+Este acoplamiento es la parte central del proyecto. El componente bioinspirado no se ejecuta como un algoritmo independiente, sino que afecta directamente a qué experiencias utiliza el DQN para actualizar su red neuronal.
+
+Además, existe una interacción en ambos sentidos: el DQN genera el error TD que actualiza las feromonas, y el módulo ACO guía el muestreo del replay buffer, influyendo en el entrenamiento posterior del DQN.
+
+\subsection{Diagrama de arquitectura}
+
+La Figura~\ref{fig:architecture} resume la arquitectura del sistema híbrido. El diagrama muestra cómo el agente interactúa con Acrobot-v1, cómo se almacenan las transiciones en el replay buffer ACO y cómo el error TD generado por el DQN se utiliza para actualizar las feromonas.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/architecture_diagram.png}
+    \caption{Arquitectura del sistema híbrido DQN + ACO. El agente interactúa con Acrobot-v1 y almacena transiciones en un replay buffer guiado por feromonas. El módulo ACO discretiza los pares estado-acción, actualiza feromonas mediante el error TD y guía parcialmente la selección del batch usado para entrenar la red DQN.}
+    \label{fig:architecture}
+\end{figure}
+
+\subsection{Prueba de validez del híbrido}
+
+El diseño supera las tres pruebas de validez del acoplamiento.
+
+En primer lugar, si se elimina el componente ACO, el sistema cambia claramente: pasa de utilizar un replay buffer parcialmente guiado por feromonas a utilizar un replay buffer aleatorio estándar.
+
+En segundo lugar, el componente ACO tiene dinámica adaptativa. Las feromonas se actualizan durante el entrenamiento mediante depósito y evaporación, por lo que su estado interno cambia a medida que el agente aprende.
+
+En tercer lugar, el flujo de datos entre DQN y ACO está bien definido. El DQN genera el error TD, ese error TD actualiza las feromonas, y las feromonas influyen en el batch que se utiliza para entrenar posteriormente al DQN.
+
+% 4. Configuración experimental
+
+\section{Configuración experimental}
+
+Se realizaron tres grupos principales de experimentos.
+
+\subsection{Comparación principal}
+
+En primer lugar, se compararon dos sistemas:
+
+\begin{itemize}
+    \item DQN baseline.
+    \item DQN + ACO Pheromone Replay.
+\end{itemize}
+
+Ambos se ejecutaron con las mismas semillas para que la comparación fuese justa:
+
+\[
+0, 1, 2, 3, 4
+\]
+
+Los experimentos principales se ejecutaron con 100 episodios por semilla.
+
+\subsection{Ablación}
+
+La ablación consistió en ejecutar el sistema DQN + ACO eliminando la evaporación de feromonas. Para ello se utilizó:
+
+\[
+\rho = 0.0
+\]
+
+Esta variante permite estudiar si el mecanismo de evaporación, propio de ACO, es importante para el rendimiento del sistema. Sin evaporación, las feromonas pueden acumularse durante todo el entrenamiento, lo que puede hacer que el sistema se quede demasiado fijado en experiencias reforzadas al principio.
+
+La ablación también se ejecutó con las semillas \(0,1,2,3,4\) y con 100 episodios por semilla.
+
+\subsection{Barridos de hiperparámetros}
+
+También se realizaron barridos de tres tipos de hiperparámetros.
+
+Como hiperparámetro de RL se estudió el learning rate:
+
+\[
+\{10^{-4}, 5 \cdot 10^{-4}, 10^{-3}\}
+\]
+
+Como hiperparámetro bioinspirado se estudió \(\rho\), la tasa de evaporación de feromonas:
+
+\[
+\{0.05, 0.2, 0.5\}
+\]
+
+Como hiperparámetro estructural se estudió \textit{hidden\_size}, es decir, el tamaño de las capas ocultas de la red DQN:
+
+\[
+\{64, 128\}
+\]
+
+Los barridos se ejecutaron con un presupuesto menor de episodios por configuración, ya que implican muchas más ejecuciones independientes. En total, el barrido completo supone 40 ejecuciones: 15 para learning rate, 15 para \(\rho\) y 10 para hidden size.
+
+En la ejecución final, los barridos se realizaron con 15 episodios por configuración y cinco semillas por configuración. Esta reducción se hizo para mantener la reproducción completa del proyecto dentro del límite temporal de la práctica, ya que los barridos requieren muchas más ejecuciones que la comparación principal.
+
+La ejecución completa de los entrenamientos principales, la ablación y los barridos tardó aproximadamente 98.77 minutos: 41.16 minutos para los experimentos principales, 33.49 minutos para la ablación y 24.12 minutos para los barridos.
+
+% 5. Resultados
+
+\section{Resultados}
+
+Los resultados de cada ejecución se guardaron en archivos CSV y posteriormente se procesaron para generar tablas y figuras.
+
+Las métricas principales utilizadas fueron el retorno por episodio, el retorno medio final, el retorno medio en el 10\% final, la eficiencia muestral, la estabilidad mediante desviación estándar móvil, el tiempo total de entrenamiento, la mejora relativa y los tests estadísticos.
+
+Además, para el módulo ACO se registraron métricas internas como la feromona media, la feromona máxima, la feromona mínima, la concentración de feromonas, el número de muestras guiadas, el número de muestras aleatorias, el número de depósitos, el número de evaporaciones y el tiempo dedicado al módulo ACO.
+
+\subsection{Curvas de aprendizaje}
+
+La Figura~\ref{fig:learning_curves} muestra las curvas de aprendizaje de DQN baseline, DQN + ACO y DQN + ACO sin evaporación. En esta figura, la línea representa la media entre semillas y la banda representa la desviación estándar. Como Acrobot-v1 utiliza retornos negativos, una curva situada más arriba indica mejor rendimiento.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/learning_curves.png}
+    \caption{Curvas de aprendizaje de DQN baseline, DQN + ACO y DQN + ACO sin evaporación. Se muestra el retorno suavizado medio entre cinco semillas, junto con la banda de desviación estándar. En Acrobot-v1, valores menos negativos indican mejor rendimiento.}
+    \label{fig:learning_curves}
+\end{figure}
+
+En la comparación principal, el DQN baseline obtuvo un retorno medio final de \(-202.26\), mientras que el sistema DQN + ACO obtuvo \(-216.76\). Como en Acrobot-v1 los retornos son negativos, un valor más cercano a cero indica mejor rendimiento. Por tanto, en estos experimentos el DQN baseline obtuvo un rendimiento final ligeramente mejor que el sistema híbrido DQN + ACO.
+
+La variante DQN + ACO sin evaporación obtuvo un retorno medio final de \(-210.36\). Este resultado queda entre los otros dos: es peor que el DQN baseline, pero ligeramente mejor que el ACO con evaporación.
+
+La Figura~\ref{fig:learning_curves} muestra que los tres métodos mejoran a lo largo del entrenamiento. Al principio todos parten cerca de \(-500\), pero hacia el final los retornos se acercan a valores menos negativos. En la parte final, la curva del DQN baseline termina ligeramente por encima de las curvas del sistema ACO y ACO sin evaporación. Esto coincide con los valores medios finales obtenidos en las tablas.
+
+\subsection{Resumen cuantitativo}
+
+La Tabla~\ref{tab:main_results} resume los principales resultados obtenidos en la comparación principal y en la ablación.
+
+\begin{table}[H]
+\centering
+\caption{Resumen de resultados principales. Los retornos son negativos, por lo que valores más cercanos a cero indican mejor rendimiento.}
+\label{tab:main_results}
+\begin{tabular}{lccc}
+\toprule
+Método & Retorno final & Estabilidad & Tiempo (s) \\
+\midrule
+DQN baseline & -202.26 & 45.26 & 96.20 \\
+DQN + ACO & -216.76 & 57.31 & 396.95 \\
+DQN + ACO sin evap. & -210.36 & 59.61 & 399.52 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+En cuanto a la estabilidad, el DQN baseline obtuvo una desviación estándar móvil final media de 45.26, mientras que DQN + ACO obtuvo 57.31 y DQN + ACO sin evaporación obtuvo 59.61. Como en esta métrica un valor menor indica más estabilidad, el baseline también fue el método más estable en esta configuración.
+
+Los tests estadísticos no muestran diferencias significativas entre los métodos. En la comparación entre ACO y baseline, el p-value del test t de Welch fue aproximadamente 0.252, y el de Mann-Whitney fue aproximadamente 0.548. Por tanto, aunque la media final del baseline fue mejor, no se puede afirmar que exista una diferencia estadísticamente significativa con cinco semillas y este presupuesto de entrenamiento.
+
+\subsection{Diagnósticos internos del módulo ACO}
+
+La Figura~\ref{fig:pheromone_diagnostics} muestra la evolución interna del módulo ACO. Se observa que la feromona máxima sube rápidamente hasta valores cercanos al límite superior, mientras que la feromona media y la concentración se mantienen en valores mucho más bajos.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/pheromone_diagnostics.png}
+    \caption{Diagnósticos internos del módulo ACO durante el entrenamiento. La figura muestra la evolución de la feromona media, la feromona máxima y la concentración de feromonas. Estos valores permiten comprobar que el componente bioinspirado tiene dinámica interna durante el aprendizaje.}
+    \label{fig:pheromone_diagnostics}
+\end{figure}
+
+Estos resultados indican que el módulo ACO sí tiene una dinámica interna durante el entrenamiento: las feromonas se actualizan, se acumulan en algunas claves y se evaporan periódicamente. Por tanto, el componente bioinspirado no es un módulo fijo, sino una memoria adaptativa que cambia con la experiencia del agente.
+
+También se observa que el módulo ACO añade coste computacional. El tiempo medio de entrenamiento del baseline fue de aproximadamente 96.20 segundos, mientras que DQN + ACO tardó aproximadamente 396.95 segundos. Por tanto, en esta configuración, el sistema híbrido tuvo un coste mayor sin conseguir una mejora clara sobre la baseline.
+
+% 6. Ablación
+
+\section{Ablación}
+
+La ablación compara el sistema DQN + ACO normal con una versión sin evaporación de feromonas.
+
+El objetivo de esta prueba es comprobar si la evaporación es importante para el rendimiento del sistema. En ACO, la evaporación evita que las primeras experiencias reforzadas dominen de forma indefinida el proceso de selección. Sin evaporación, una experiencia que recibió mucha feromona al principio podría seguir siendo seleccionada muchas veces, aunque más adelante ya no sea tan útil.
+
+La Figura~\ref{fig:ablation_summary} muestra la comparación entre baseline, ACO normal y ACO sin evaporación.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/ablation_summary.png}
+    \caption{Comparación entre DQN baseline, DQN + ACO y DQN + ACO sin evaporación. Las barras representan el retorno medio final y las barras de error muestran la desviación estándar entre semillas.}
+    \label{fig:ablation_summary}
+\end{figure}
+
+A partir de la figura y de la tabla de resultados, se observa que el sistema DQN + ACO normal obtuvo un retorno medio final de \(-216.76\), mientras que DQN + ACO sin evaporación obtuvo \(-210.36\).
+
+Esto significa que, en esta configuración concreta, la versión sin evaporación consiguió un rendimiento ligeramente mejor que la versión con evaporación. Sin embargo, la diferencia entre ambas no fue estadísticamente significativa. En la comparación entre ACO normal y ACO sin evaporación, el p-value del test t de Welch fue aproximadamente 0.619, y el de Mann-Whitney fue 1.0.
+
+Por tanto, no se puede concluir que eliminar la evaporación mejore realmente el sistema. Lo que sí se puede decir es que, con este presupuesto de entrenamiento, la evaporación no mostró una mejora clara. Es posible que con más episodios, con otros valores de \(\rho\) o con otra discretización del estado, el efecto de la evaporación fuese diferente.
+
+Un detalle interesante es que, sin evaporación, la feromona media final fue mucho mayor. En DQN + ACO normal, la feromona media final fue aproximadamente 1.76, mientras que en DQN + ACO sin evaporación fue aproximadamente 47.31. Esto confirma que la evaporación tiene un efecto claro sobre la dinámica interna de las feromonas, aunque en estos resultados no se tradujo en una mejora clara del rendimiento.
+
+% 7. Barridos
+
+\section{Barridos de hiperparámetros}
+
+Los barridos permiten estudiar cómo cambia el rendimiento del sistema al modificar distintos parámetros.
+
+El primer barrido corresponde al learning rate, que controla la velocidad con la que se actualiza la red neuronal. Un learning rate demasiado bajo puede hacer que el aprendizaje sea lento, mientras que uno demasiado alto puede provocar inestabilidad.
+
+El segundo barrido corresponde a \(\rho\), la tasa de evaporación de feromonas. Un valor bajo hace que las feromonas duren más tiempo, mientras que un valor alto hace que se olviden más rápido.
+
+El tercer barrido corresponde a hidden size, que define el tamaño de las capas ocultas de la red DQN. Una red más pequeña es más rápida, pero puede tener menos capacidad de representación. Una red más grande puede representar funciones más complejas, aunque también aumenta el coste computacional.
+
+La Figura~\ref{fig:sweep_summary} resume los resultados de los barridos.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]{figures/sweep_summary.png}
+    \caption{Resumen de los barridos de hiperparámetros. Se comparan configuraciones de learning rate, tasa de evaporación \(\rho\) y tamaño de red. Debido al bajo presupuesto de episodios por configuración, la mayoría de valores quedan cerca de -500.}
+    \label{fig:sweep_summary}
+\end{figure}
+
+En los barridos, la mayoría de configuraciones quedaron cerca de un retorno final de \(-500\), lo que indica que con solo 15 episodios por configuración no hubo suficiente entrenamiento para que el agente aprendiese de forma clara. Esto era esperable, porque el barrido tiene un presupuesto reducido para mantener el tiempo total de ejecución dentro del límite de la práctica.
+
+Aun así, se observaron pequeñas diferencias. La mejor configuración del barrido fue:
+
+\[
+learning\_rate = 5 \cdot 10^{-4}
+\]
+
+Esta configuración obtuvo un retorno medio final de aproximadamente \(-496.72\) y un retorno medio en el 10\% final de \(-489.60\). Aunque sigue siendo un rendimiento bajo, fue la mejor entre las configuraciones probadas en los barridos.
+
+La segunda configuración con mejor comportamiento fue:
+
+\[
+learning\_rate = 10^{-4}
+\]
+
+con un retorno medio final aproximado de \(-498.00\).
+
+En el barrido de \(\rho\), la mejor configuración fue:
+
+\[
+\rho = 0.05
+\]
+
+con un retorno medio final aproximado de \(-498.76\). Las configuraciones \(\rho = 0.2\) y \(\rho = 0.5\) quedaron en \(-500.00\), por lo que no llegaron a mostrar aprendizaje claro con ese número reducido de episodios.
+
+En el barrido estructural, tanto \(hidden\_size = 64\) como \(hidden\_size = 128\) quedaron en \(-500.00\), por lo que no se aprecia una diferencia útil entre ambos tamaños de red con solo 15 episodios.
+
+En conjunto, el hiperparámetro que mostró un mayor efecto aparente fue el learning rate, especialmente con el valor \(5 \cdot 10^{-4}\). Sin embargo, estos resultados deben interpretarse como una prueba de sensibilidad preliminar, no como una optimización definitiva, porque el presupuesto de episodios del barrido fue bajo.
+
+% 8. Discusión
+
+\section{Discusión}
+
+El objetivo principal del trabajo era estudiar si un mecanismo inspirado en ACO podía mejorar el replay buffer de un DQN en Acrobot-v1.
+
+La principal ventaja del enfoque propuesto es que el componente bioinspirado está integrado directamente en el proceso de aprendizaje. ACO no se utiliza como un algoritmo externo ni como una comparación independiente, sino que modifica el batch de experiencias que se usa para entrenar la red.
+
+Esto permite considerar el sistema como un híbrido real. Sin el módulo ACO, el DQN utiliza replay aleatorio. Con el módulo ACO, el DQN utiliza un replay parcialmente guiado por feromonas.
+
+Además, el uso del error TD como señal de depósito permite conectar el aprendizaje del DQN con la actualización de las feromonas. Las transiciones con mayor error TD reciben más feromona y pueden ser reutilizadas con mayor probabilidad.
+
+En los resultados obtenidos, el sistema híbrido DQN + ACO no superó al DQN baseline. El baseline obtuvo un retorno medio final de \(-202.26\), mientras que ACO obtuvo \(-216.76\). Esto indica que, con esta configuración concreta, el replay guiado por feromonas no mejoró el rendimiento final del agente.
+
+Aun así, el resultado sigue siendo útil para el análisis de la práctica. El módulo ACO sí presenta dinámica interna, como muestran los diagnósticos de feromonas. Además, al eliminar la evaporación, el comportamiento interno de las feromonas cambia de forma clara, especialmente en la feromona media final. Esto confirma que el componente bioinspirado afecta al sistema y no es simplemente un añadido decorativo.
+
+Una posible explicación de que ACO no mejore al baseline es que el replay aleatorio ya funciona razonablemente bien en este entorno y con esta arquitectura. También puede ocurrir que el mecanismo de feromonas esté reforzando experiencias con alto error TD, pero que no todas esas experiencias sean necesariamente las más beneficiosas para mejorar la política. En algunos casos, un error TD alto puede indicar una transición difícil o ruidosa, no necesariamente una transición útil.
+
+Otra limitación importante es el número de episodios. Los experimentos principales se realizaron con 100 episodios por semilla, y los barridos con 15 episodios por configuración. Este presupuesto se eligió para mantener el tiempo total de ejecución dentro del límite de la práctica. La ejecución completa de los entrenamientos principales, la ablación y los barridos tardó aproximadamente 98.77 minutos, por lo que se mantuvo dentro del límite de dos horas.
+
+También existe variabilidad entre semillas, algo habitual en aprendizaje por refuerzo. Por este motivo se utilizaron cinco semillas y se calcularon medias y desviaciones estándar.
+
+Además, hay una limitación asociada a la discretización del estado. Como Acrobot-v1 tiene observaciones continuas, fue necesario convertirlas en buckets para asociarlas a feromonas. Esta simplificación facilita el uso de ACO, pero puede perder información fina del estado.
+
+Por último, el módulo ACO añade coste computacional adicional. En la tabla de resultados se observa que el tiempo medio de entrenamiento del baseline fue aproximadamente 96.20 segundos, mientras que ACO y ACO sin evaporación estuvieron alrededor de 396.95 y 399.52 segundos, respectivamente. Por tanto, en esta configuración el módulo ACO aumentó el coste computacional sin producir una mejora clara en el rendimiento final.
+
+\subsection{Respuesta a las preguntas de evaluación}
+
+A continuación se responden explícitamente las diez preguntas de evaluación planteadas para el análisis experimental.
+
+\textbf{1. ¿Supera el sistema híbrido a la línea base en eficiencia muestral?}  
+No. En estos experimentos, el sistema híbrido no superó al DQN baseline. Además, ninguna configuración alcanzó el retorno objetivo definido para la eficiencia muestral, por lo que esta métrica quedó no alcanzada durante el presupuesto experimental.
+
+\textbf{2. ¿Qué hiperparámetro bioinspirado tuvo mayor efecto?}  
+El hiperparámetro bioinspirado estudiado fue \(\rho\), la tasa de evaporación. Dentro del barrido, el mejor valor fue \(\rho = 0.05\), con un retorno medio final aproximado de \(-498.76\). No obstante, los barridos tuvieron solo 15 episodios por configuración, por lo que esta conclusión debe interpretarse con cautela.
+
+\textbf{3. ¿Converge el sistema a una política estable?}  
+Los tres métodos mejoran a lo largo del entrenamiento, pasando de retornos cercanos a \(-500\) hacia valores menos negativos. Sin embargo, el DQN baseline termina con mejor retorno medio final y mejor estabilidad. No se observa que el sistema híbrido produzca una convergencia más estable que la baseline.
+
+\textbf{4. ¿Qué sensibilidad hay a la semilla aleatoria?}  
+Existe variabilidad entre semillas. El baseline obtuvo una desviación estándar final de 12.77, ACO de 22.34 y ACO sin evaporación de 16.14. Esto indica que el sistema ACO fue más sensible a la semilla que el DQN baseline.
+
+\textbf{5. ¿Cuál es la mejor configuración encontrada?}  
+En los barridos, la mejor configuración fue \(learning\_rate = 5 \cdot 10^{-4}\). Sin embargo, el modelo principal se ejecutó con \(hidden\_size = 128\), \(learning\_rate = 10^{-3}\), \(\gamma = 0.99\), \(batch\_size = 64\), \(\rho = 0.2\), \(guided\_fraction = 0.5\), \(\alpha = 1.0\) y \(n\_bins = 6\).
+
+\textbf{6. ¿Evoluciona la dinámica interna del componente bioinspirado?}  
+Sí. Las métricas de feromona muestran que el módulo ACO cambia durante el entrenamiento. La feromona máxima sube rápidamente hacia valores altos, mientras que la feromona media y la concentración se mantienen en niveles más bajos. Esto indica que algunas claves estado-acción se refuerzan más que otras.
+
+\textbf{7. ¿El acoplamiento es bidireccional?}  
+Sí. El DQN genera el error TD, que se utiliza para actualizar las feromonas. A su vez, ACO usa esas feromonas para seleccionar parte del batch de entrenamiento, influyendo en las actualizaciones posteriores del DQN. Por tanto, existe flujo de información en ambos sentidos.
+
+\textbf{8. ¿Cómo se compara el coste computacional?}  
+El híbrido es más costoso. El baseline tardó de media 96.20 segundos, mientras que DQN + ACO tardó 396.95 segundos y ACO sin evaporación 399.52 segundos. En esta configuración, el coste adicional no queda justificado por una mejora de rendimiento.
+
+\textbf{9. ¿Podría sustituirse por un mecanismo más simple?}  
+Sí. Una alternativa natural sería Prioritized Experience Replay, que también prioriza experiencias consideradas importantes. Lo que se perdería sería la interpretación bioinspirada basada en feromonas, depósito y evaporación, así como la dinámica interna propia del modelo ACO.
+
+\textbf{10. ¿Recomendaría este enfoque en un contexto práctico?}  
+Con estos resultados, no lo recomendaría como mejora práctica frente al DQN baseline para Acrobot-v1, porque tiene mayor coste computacional y no mejora el rendimiento final. Sí lo considero válido como diseño experimental para estudiar integración funcional entre aprendizaje por refuerzo y mecanismos bioinspirados.
+
+% 9. Reproducibilidad
+
+\section{Reproducibilidad y estructura de la entrega}
+
+Para facilitar la reproducción de los experimentos, el proyecto se organiza en varios scripts independientes. El archivo \texttt{train\_dqn\_baseline.py} contiene la implementación del DQN estándar, mientras que \texttt{train\_dqn\_aco.py} contiene el sistema híbrido con replay buffer guiado por feromonas.
+
+Los experimentos principales se ejecutan desde \texttt{run\_experiments.py}, la ablación desde \texttt{run\_ablation.py} y los barridos de hiperparámetros desde \texttt{run\_sweeps.py}. Esta separación permite ejecutar cada bloque experimental de forma independiente y revisar con claridad qué resultados pertenecen a cada condición.
+
+Los resultados se almacenan en la carpeta \texttt{logs/}. En concreto, los resultados del DQN baseline se guardan en \texttt{logs/final/baseline/}, los del sistema DQN + ACO en \texttt{logs/final/aco/} y los de la ablación sin evaporación en \texttt{logs/final/aco\_no\_evap/}. Los barridos de hiperparámetros se guardan en \texttt{logs/sweeps/}.
+
+Cada ejecución genera un archivo CSV por semilla. Estos CSV contienen el episodio, el retorno, el número de pasos, el valor de epsilon, la pérdida y, en el caso de ACO, las métricas internas del módulo bioinspirado. Esto permite analizar los resultados sin depender de una única ejecución aislada.
+
+El análisis posterior se realiza mediante \texttt{analyze\_results.py}, que calcula las métricas agregadas, medias, desviaciones estándar, mejora relativa y tests estadísticos. Las figuras finales se generan con \texttt{plot\_results.py}, a partir de los logs guardados. De esta forma, las gráficas del informe no se construyen manualmente, sino que pueden regenerarse desde los registros experimentales.
+
+La reproducción completa de los entrenamientos se ejecutó con cinco semillas independientes. Los experimentos principales y la ablación usaron 100 episodios por semilla, mientras que los barridos usaron 15 episodios por configuración. Esta decisión se tomó para mantener el tiempo total de ejecución dentro del límite aproximado de dos horas en un portátil estándar.
+
+En la ejecución realizada, los experimentos principales tardaron aproximadamente 41.16 minutos, la ablación 33.49 minutos y los barridos 24.12 minutos, con un tiempo total aproximado de 98.77 minutos. Este tiempo permite reproducir el experimento completo dentro del presupuesto computacional de la práctica.
+
+Esta estructura permite comprobar tanto el rendimiento del agente como la dinámica interna del componente ACO. Además, separa claramente el entrenamiento, el análisis estadístico y la generación de figuras, lo que facilita revisar y reproducir el trabajo.
+
+% 10. Conclusiones
+
+
+\section{Conclusiones}
+
+En este trabajo se implementó un sistema híbrido que combina DQN con un replay buffer guiado por feromonas inspirado en ACO. El sistema se evaluó en Acrobot-v1 y se comparó con un DQN estándar con replay aleatorio.
+
+El componente ACO se acopla al replay buffer mediante feromonas asociadas a pares de estado discretizado y acción. Durante el entrenamiento, parte del batch se selecciona en función de estas feromonas. Además, el error TD del DQN se utiliza como señal de depósito, mientras que la evaporación reduce la influencia de experiencias antiguas.
+
+Se realizaron experimentos con cinco semillas, una comparación principal contra la baseline, una ablación sin evaporación y barridos de hiperparámetros de RL, bioinspirados y estructurales. También se registraron métricas internas del módulo ACO para comprobar su dinámica durante el entrenamiento.
+
+Los resultados muestran que el DQN baseline obtuvo el mejor rendimiento final medio, con \(-202.26\), seguido de DQN + ACO sin evaporación con \(-210.36\), y finalmente DQN + ACO con \(-216.76\). Por tanto, en esta configuración experimental el sistema híbrido no mejoró al DQN estándar.
+
+Además, los tests estadísticos no mostraron diferencias significativas entre los métodos. Esto significa que, con cinco semillas y este presupuesto de entrenamiento, no se puede afirmar que haya una mejora clara debida al componente ACO.
+
+A pesar de ello, el proyecto demuestra una integración funcional entre aprendizaje por refuerzo y un mecanismo bioinspirado de inteligencia colectiva. El módulo ACO modifica directamente la selección de experiencias utilizadas por el DQN, se actualiza mediante el error TD y presenta una dinámica interna observable a través de las métricas de feromonas.
+
+Como trabajo futuro, sería interesante probar más episodios, estudiar otros entornos, comparar el sistema contra Prioritized Experience Replay, ajustar la discretización del estado y explorar otras formas de depósito de feromona. También podría estudiarse si el módulo ACO funciona mejor con otra fracción de batch guiado o con un valor de \(\rho\) distinto.
+
+
+% Referencias
+
+
+\begin{thebibliography}{9}
+
+\bibitem{mnih2015dqn}
+V. Mnih, K. Kavukcuoglu, D. Silver, A. A. Rusu, J. Veness, M. G. Bellemare, A. Graves, M. Riedmiller, A. K. Fidjeland, G. Ostrovski, et al.
+\textit{Human-level control through deep reinforcement learning}.
+Nature, 518, 529--533, 2015.
+
+\bibitem{dorigo1996aco}
+M. Dorigo, V. Maniezzo, and A. Colorni.
+\textit{Ant System: Optimization by a colony of cooperating agents}.
+IEEE Transactions on Systems, Man, and Cybernetics, Part B, 26(1), 29--41, 1996.
+
+\bibitem{gymnasium}
+Farama Foundation.
+\textit{Gymnasium documentation}.
+Disponible en: \url{https://gymnasium.farama.org/}
+
+\bibitem{pytorch}
+A. Paszke et al.
+\textit{PyTorch: An imperative style, high-performance deep learning library}.
+Advances in Neural Information Processing Systems, 2019.
+
+\bibitem{numpy}
+C. R. Harris et al.
+\textit{Array programming with NumPy}.
+Nature, 585, 357--362, 2020.
+
+\bibitem{matplotlib}
+J. D. Hunter.
+\textit{Matplotlib: A 2D graphics environment}.
+Computing in Science \& Engineering, 9(3), 90--95, 2007.
+
+\bibitem{scipy}
+P. Virtanen et al.
+\textit{SciPy 1.0: Fundamental algorithms for scientific computing in Python}.
+Nature Methods, 17, 261--272, 2020.
+
+\end{thebibliography}
+
+\end{document}
